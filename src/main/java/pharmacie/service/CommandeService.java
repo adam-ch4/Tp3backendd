@@ -6,8 +6,8 @@ import java.util.List;
 
 import org.springframework.lang.NonNull;
 import org.springframework.stereotype.Service;
-import org.springframework.validation.annotation.Validated;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.validation.annotation.Validated;
 
 import jakarta.validation.constraints.Positive;
 import lombok.extern.slf4j.Slf4j;
@@ -100,8 +100,45 @@ public class CommandeService {
      */
     @Transactional
     public Ligne ajouterLigne(int commandeNum, int medicamentRef, @Positive int quantite) {
-        // TODO : implémenter la méthode
-        throw new UnsupportedOperationException("Not implemented yet");
+        // Vérifier que la quantité est positive (annotation @Positive gérée par Spring)
+        // 1. Récupérer la commande
+        var commande = commandeDao.findById(commandeNum).orElseThrow();
+        // 2. Récupérer le médicament
+        var medicament = medicamentDao.findById(medicamentRef).orElseThrow();
+        // 3. Vérifier que la commande n'est pas déjà envoyée
+        if (commande.getEnvoyeele() != null) {
+            throw new IllegalStateException("La commande a déjà été envoyée");
+        }
+        // 4. Vérifier que le médicament n'est pas indisponible
+        if (medicament.isIndisponible()) {
+            throw new IllegalStateException("Le médicament est indisponible");
+        }
+        // 5. Vérifier le stock disponible
+        int stockRestant = medicament.getUnitesEnStock() - medicament.getUnitesCommandees();
+        if (stockRestant < quantite) {
+            throw new IllegalStateException("Stock insuffisant pour ce médicament");
+        }
+        // 6. Chercher si une ligne existe déjà pour ce médicament dans la commande
+        var ligneOpt = ligneDao.findByCommandeAndMedicament(commande, medicament);
+        Ligne ligne;
+        if (ligneOpt.isPresent()) {
+            // Additionner les quantités
+            ligne = ligneOpt.get();
+            int nouvelleQuantite = ligne.getQuantite() + quantite;
+            if (stockRestant < nouvelleQuantite - ligne.getQuantite()) {
+                throw new IllegalStateException("Stock insuffisant pour ajouter cette quantité");
+            }
+            ligne.setQuantite(nouvelleQuantite);
+        } else {
+            // Créer une nouvelle ligne
+            ligne = new Ligne(commande, medicament, quantite);
+        }
+        // 7. Incrémenter la quantité commandée sur le médicament
+        medicament.setUnitesCommandees(medicament.getUnitesCommandees() + quantite);
+        // 8. Sauvegarder la ligne et le médicament
+        ligneDao.save(ligne);
+        medicamentDao.save(medicament);
+        return ligne;
     }
 
     /**
@@ -118,8 +155,19 @@ public class CommandeService {
      */
     @Transactional
     public void supprimerLigne(int id) {
-        // TODO : implémenter la méthode
-        throw new UnsupportedOperationException("Not implemented yet");
+        // 1. Récupérer la ligne
+        var ligne = ligneDao.findById(id).orElseThrow();
+        var commande = ligne.getCommande();
+        // 2. Vérifier que la commande n'est pas déjà envoyée
+        if (commande.getEnvoyeele() != null) {
+            throw new IllegalStateException("La commande a déjà été envoyée");
+        }
+        // 3. Décrémenter la quantité commandée sur le médicament
+        var medicament = ligne.getMedicament();
+        medicament.setUnitesCommandees(medicament.getUnitesCommandees() - ligne.getQuantite());
+        // 4. Supprimer la ligne
+        ligneDao.delete(ligne);
+        medicamentDao.save(medicament);
     }
 
     /**
@@ -139,8 +187,25 @@ public class CommandeService {
      */
     @Transactional
     public Commande enregistreExpedition(int commandeNum) {
-        // TODO : implémenter la méthode
-        throw new UnsupportedOperationException("Not implemented yet");
+        // 1. Récupérer la commande
+        var commande = commandeDao.findById(commandeNum).orElseThrow();
+        // 2. Vérifier que la commande n'est pas déjà envoyée
+        if (commande.getEnvoyeele() != null) {
+            throw new IllegalStateException("La commande a déjà été envoyée");
+        }
+        // 3. Mettre la date d'expédition à aujourd'hui
+        commande.setEnvoyeele(LocalDate.now());
+        // 4. Pour chaque ligne, décrémenter le stock et la quantité commandée
+        for (var ligne : commande.getLignes()) {
+            var medicament = ligne.getMedicament();
+            int quantite = ligne.getQuantite();
+            medicament.setUnitesEnStock(medicament.getUnitesEnStock() - quantite);
+            medicament.setUnitesCommandees(medicament.getUnitesCommandees() - quantite);
+            medicamentDao.save(medicament);
+        }
+        // 5. Sauvegarder la commande
+        commandeDao.save(commande);
+        return commande;
     }
 
     /**
